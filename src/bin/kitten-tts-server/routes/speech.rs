@@ -13,7 +13,7 @@ use kitten_tts::model;
 use kitten_tts::preprocess;
 
 use crate::error::ApiError;
-use crate::state::AppState;
+use crate::state::{AppState, WorkerGuard};
 
 /// OpenAI-compatible speech request body.
 #[derive(Deserialize)]
@@ -127,14 +127,17 @@ pub async fn speech(
 
 /// Non-streaming: generate all audio at once and return as wav/pcm.
 async fn speech_full(
-    state: AppState,
+    pool: AppState,
     input: String,
     voice: String,
     speed: f32,
     format: String,
 ) -> Result<Response, ApiError> {
     let audio = tokio::task::spawn_blocking(move || -> Result<Vec<f32>, ApiError> {
-        let mut model = state
+        let guard = WorkerGuard::new(pool.least_busy());
+        let mut model = guard
+            .worker
+            .model
             .lock()
             .map_err(|e| ApiError::internal(e.to_string()))?;
         model
@@ -159,7 +162,7 @@ async fn speech_full(
 
 /// SSE streaming: generate audio chunk-by-chunk and send each as an SSE event.
 async fn speech_stream(
-    state: AppState,
+    pool: AppState,
     input: String,
     voice: String,
     speed: f32,
@@ -172,7 +175,8 @@ async fn speech_stream(
 
         tracing::info!(num_chunks = chunks.len(), "Streaming speech");
 
-        let mut model = match state.lock() {
+        let guard = WorkerGuard::new(pool.least_busy());
+        let mut model = match guard.worker.model.lock() {
             Ok(m) => m,
             Err(e) => {
                 let err = serde_json::json!({

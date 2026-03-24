@@ -77,7 +77,7 @@ impl KittenTTS {
         #[cfg(feature = "cuda")]
         {
             eps.push(ort::ep::CUDA::default().build());
-            eprintln!("CUDA execution provider registered");
+            eprintln!("CUDA execution provider registered — model will be hosted on GPU");
         }
         #[cfg(feature = "coreml")]
         {

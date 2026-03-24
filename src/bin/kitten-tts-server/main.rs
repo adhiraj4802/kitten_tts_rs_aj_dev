@@ -10,16 +10,14 @@ use axum::{
 };
 use clap::Parser;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
-
-use kitten_tts::model::KittenTTS;
 
 mod error;
 mod routes;
 mod state;
 
-use state::AppState;
+use state::{AppState, WorkerPool};
 
 #[derive(Parser)]
 #[command(
@@ -37,6 +35,10 @@ struct Cli {
     /// Server port
     #[arg(long, default_value = "8080")]
     port: u16,
+
+    /// Number of model replicas (workers) to load for parallel inference
+    #[arg(long, default_value = "1")]
+    replicas: usize,
 }
 
 #[tokio::main]
@@ -49,11 +51,33 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    tracing::info!("Loading model from {} ...", cli.model_dir.display());
-    let model = KittenTTS::from_dir(&cli.model_dir)?;
-    tracing::info!("Model loaded successfully");
+    anyhow::ensure!(cli.replicas >= 1, "--replicas must be at least 1");
 
-    let state: AppState = Arc::new(Mutex::new(model));
+    let backend = if cfg!(feature = "cuda") {
+        "CUDA"
+    } else if cfg!(feature = "tensorrt") {
+        "TensorRT"
+    } else if cfg!(feature = "coreml") {
+        "CoreML"
+    } else if cfg!(feature = "directml") {
+        "DirectML"
+    } else {
+        "CPU"
+    };
+    tracing::info!("Backend: {backend}");
+    tracing::info!(
+        "Loading {} model replica(s) from {} ...",
+        cli.replicas,
+        cli.model_dir.display()
+    );
+
+    let pool = WorkerPool::new(&cli.model_dir, cli.replicas)?;
+    tracing::info!(
+        "{} replica(s) loaded on {backend}",
+        pool.len(),
+    );
+
+    let state: AppState = Arc::new(pool);
 
     let app = Router::new()
         .route("/health", get(routes::health::health))
